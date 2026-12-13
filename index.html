@@ -1,0 +1,1905 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>田徑起跑（側面）姿勢評估小系統｜蹲踞式與站立式起跑</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- MediaPipe Pose -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap');
+    body {
+      font-family: 'Noto Sans TC', sans-serif;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen flex flex-col">
+
+  <!-- Header -->
+  <header class="bg-slate-800 border-b border-slate-700 p-4 sticky top-0 z-30 shadow-md">
+    <div class="max-w-6xl mx-auto flex flex-wrap justify-between items-center gap-4">
+      <div class="flex items-center space-x-3">
+        <div class="bg-emerald-600 p-2.5 rounded-xl text-white shadow-lg shadow-emerald-900/30">
+          <i data-lucide="footprints" class="w-6 h-6"></i>
+        </div>
+        <div>
+          <h1 class="text-xl font-bold tracking-wide text-white">田徑起跑（側面）姿勢評估小系統</h1>
+          <p class="text-xs text-slate-400">支援「蹲踞式起跑」與「站立式起跑」，即時量度關節角度並提供改進建議</p>
+          <p class="text-[11px] text-amber-300/90 font-medium mt-0.5">※ 建議從跑手「側面」取景並拍入全身；所有影像僅於瀏覽器本機運算，不會上傳或儲存</p>
+        </div>
+      </div>
+
+      <!-- Mode Selection: Start Type + Crouch Phase -->
+      <div class="flex flex-wrap items-center gap-2">
+        <!-- Start Type Toggle -->
+        <div class="flex bg-slate-900 p-1 rounded-xl border border-slate-700">
+          <button id="btnTypeCrouch" onclick="setStartType('crouch')" class="flex items-center px-3.5 py-2 rounded-lg text-sm font-semibold transition-all bg-blue-600 text-white shadow">
+            <i data-lucide="footprints" class="w-4 h-4 mr-1.5"></i> 蹲踞式起跑
+          </button>
+          <button id="btnTypeStanding" onclick="setStartType('standing')" class="flex items-center px-3.5 py-2 rounded-lg text-sm font-semibold transition-all text-slate-400 hover:text-white">
+            <i data-lucide="person-standing" class="w-4 h-4 mr-1.5"></i> 站立式起跑
+          </button>
+        </div>
+
+        <!-- Crouch Phase Sub-Toggle -->
+        <div id="crouchPhaseSwitch" class="flex bg-slate-900 p-1 rounded-xl border border-slate-700">
+          <button id="btnMarksMode" onclick="setMode('marks')" class="flex items-center px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all bg-sky-600 text-white shadow">
+            <i data-lucide="flag" class="w-3.5 h-3.5 mr-1.5"></i> 各就位
+          </button>
+          <button id="btnSetMode" onclick="setMode('set')" class="flex items-center px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all text-slate-400 hover:text-white">
+            <i data-lucide="zap" class="w-3.5 h-3.5 mr-1.5"></i> 預備
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="flex-1 max-w-6xl w-full mx-auto p-4 md:p-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
+
+    <!-- Left Column: Camera / Media View -->
+    <div class="lg:col-span-2 flex flex-col gap-4">
+      <div class="relative bg-slate-800 rounded-2xl overflow-hidden border border-slate-700 shadow-xl aspect-video flex items-center justify-center">
+        <!-- Loading overlay -->
+        <div id="loading" class="absolute inset-0 z-20 bg-slate-900/92 flex flex-col items-center justify-center p-6">
+          <div id="loadingSpinner" class="w-12 h-12 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin mb-4"></div>
+          <p class="text-lg font-medium text-slate-200 text-center" id="loadingText">正在初始化 AI 姿勢辨識模型與鏡頭...</p>
+          <p class="text-xs text-slate-400 mt-1 text-center max-w-md" id="loadingSubtext">請允許瀏覽器存取攝影機權限，或直接上傳側面起跑相片 / 影片進行評估</p>
+          <div class="mt-4 flex flex-wrap justify-center gap-3">
+            <button id="retryCamBtn" onclick="retryCamera()" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm font-medium transition hidden">
+              重新嘗試啟動相機
+            </button>
+            <button onclick="triggerFileUpload()" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-100 rounded-lg text-sm font-medium transition flex items-center space-x-1.5 border border-slate-600">
+              <i data-lucide="upload" class="w-4 h-4"></i>
+              <span>改為上傳相片 / 影片</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Hidden media sources & Visible Canvas -->
+        <video id="videoElement" class="hidden" playsinline muted></video>
+        <video id="uploadedVideoElement" class="hidden" playsinline loop controls></video>
+        <canvas id="canvasElement" class="w-full h-full object-contain bg-slate-950"></canvas>
+
+        <!-- Live Status & Facing Direction Overlay -->
+        <div class="absolute top-4 left-4 z-10 flex flex-wrap items-center gap-2">
+          <div class="bg-slate-900/85 backdrop-blur-md px-3 py-1.5 rounded-full border border-slate-700/60 flex items-center space-x-2">
+            <span id="statusDot" class="w-2.5 h-2.5 rounded-full bg-yellow-500 animate-pulse"></span>
+            <span id="statusText" class="text-xs font-semibold text-slate-200">尋找跑手中...</span>
+          </div>
+          <div id="facingBadge" class="hidden bg-slate-900/85 backdrop-blur-md px-2.5 py-1.5 rounded-full border border-slate-700/60 text-xs font-semibold text-sky-300 flex items-center space-x-1">
+            <span id="facingIconWrap" class="inline-flex items-center"></span>
+            <span id="facingText">朝向右方</span>
+          </div>
+        </div>
+
+        <!-- Reference Guidelines Card overlay -->
+        <div class="absolute top-4 right-4 z-10 bg-slate-900/85 backdrop-blur-md p-3 rounded-xl border border-slate-700/80 max-w-[215px] text-xs space-y-1 hidden sm:block">
+          <div class="font-bold text-blue-400 mb-1 flex items-center">
+            <i data-lucide="book-open" class="w-3.5 h-3.5 mr-1"></i>
+            <span id="guidelineTitle">「各就位」動作要點</span>
+          </div>
+          <ul id="checklistGuideline" class="text-slate-300 space-y-1 list-disc list-inside leading-relaxed">
+            <!-- Populated via script -->
+          </ul>
+        </div>
+
+        <!-- Camera Zoom & Mirror Controls Overlay -->
+        <div class="absolute bottom-4 left-4 z-10 flex flex-wrap items-center gap-2">
+          <div class="bg-slate-900/85 backdrop-blur-md px-3 py-2 rounded-xl border border-slate-700/80 flex items-center space-x-2 text-slate-200 shadow-lg">
+            <button onclick="changeZoom(-0.2)" class="p-1 hover:bg-slate-700 rounded transition text-slate-300 hover:text-white" title="縮細">
+              <i data-lucide="zoom-out" class="w-4 h-4"></i>
+            </button>
+            <input id="zoomRange" type="range" min="1" max="3" step="0.1" value="1" oninput="onZoomSliderChange(this.value)" class="w-16 md:w-24 h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-500">
+            <button onclick="changeZoom(0.2)" class="p-1 hover:bg-slate-700 rounded transition text-slate-300 hover:text-white" title="放大">
+              <i data-lucide="zoom-in" class="w-4 h-4"></i>
+            </button>
+            <span id="zoomValueText" class="text-xs font-mono font-bold text-blue-400 min-w-[2.4rem] text-right">1.0x</span>
+          </div>
+
+          <button id="mirrorBtn" onclick="toggleMirror()" class="bg-slate-900/85 backdrop-blur-md px-3 py-2 rounded-xl border border-slate-700/80 text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition flex items-center space-x-1.5 shadow-lg" title="切換水平鏡像（使用前置鏡頭時建議開啟）">
+            <i data-lucide="flip-horizontal-2" class="w-4 h-4"></i>
+            <span id="mirrorBtnText">鏡像：關</span>
+          </button>
+        </div>
+
+        <!-- Dynamic Score Watermark -->
+        <div class="absolute bottom-4 right-4 z-10 bg-slate-900/85 backdrop-blur-md px-4 py-2 rounded-xl border border-slate-700/80 text-right shadow-lg">
+          <div class="text-[11px] text-slate-400">即時姿勢評分</div>
+          <div id="liveScore" class="text-3xl font-extrabold text-blue-400">--</div>
+        </div>
+      </div>
+
+      <!-- Video Playback Bar (Visible only when an uploaded video is active) -->
+      <div id="videoPlaybackBar" class="hidden bg-slate-800 px-4 py-2.5 rounded-xl border border-slate-700 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center space-x-2">
+          <button id="vidPlayPauseBtn" onclick="toggleUploadedVideoPlay()" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition">
+            <span id="vidPlayIconWrap" class="inline-flex items-center"><i data-lucide="pause" class="w-3.5 h-3.5"></i></span>
+            <span id="vidPlayText">暫停影片</span>
+          </button>
+          <span class="text-xs text-slate-400">提示：可於「各就位」或「預備」定格處暫停，再按右側擷取報告</span>
+        </div>
+        <div class="flex items-center space-x-2 flex-1 max-w-xs">
+          <input id="vidSeekBar" type="range" min="0" max="100" step="0.5" value="0" oninput="seekUploadedVideo(this.value)" class="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-emerald-500">
+          <span id="vidTimeText" class="text-[11px] font-mono text-slate-400 min-w-[3.2rem] text-right">0.0s</span>
+        </div>
+      </div>
+
+      <!-- Controls -->
+      <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-800 p-4 rounded-xl border border-slate-700">
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="toggleCamBtn" onclick="toggleCamera()" class="px-3.5 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-sm font-medium transition flex items-center space-x-2">
+            <i data-lucide="video" class="w-4 h-4"></i>
+            <span id="camBtnText">暫停鏡頭</span>
+          </button>
+
+          <!-- Camera Source Selector -->
+          <select id="cameraSelect" onchange="switchSelectedCamera()" class="bg-slate-700 text-slate-200 text-xs rounded-lg p-2.5 border border-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-500 max-w-[155px]">
+            <option value="">自動選取相機</option>
+          </select>
+
+          <!-- File Upload Input (Hidden) -->
+          <input id="mediaUploadInput" type="file" accept="image/*,video/*" class="hidden" onchange="handleMediaUpload(event)">
+          <button onclick="triggerFileUpload()" class="px-3.5 py-2 bg-slate-700 hover:bg-slate-600 text-slate-100 rounded-lg text-sm font-medium transition flex items-center space-x-2 border border-slate-600">
+            <i data-lucide="image-plus" class="w-4 h-4 text-sky-400"></i>
+            <span>上傳相片/影片</span>
+          </button>
+
+          <button id="backToCamBtn" onclick="returnToLiveCamera()" class="hidden px-3.5 py-2 bg-blue-900/60 hover:bg-blue-800/80 text-blue-200 rounded-lg text-sm font-medium transition flex items-center space-x-1.5 border border-blue-700/60">
+            <i data-lucide="camera" class="w-4 h-4"></i>
+            <span>返回即時鏡頭</span>
+          </button>
+        </div>
+
+        <button onclick="captureAssessment()" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg shadow-lg hover:shadow-emerald-900/40 transition flex items-center space-x-2">
+          <i data-lucide="clipboard-check" class="w-5 h-5"></i>
+          <span>擷取姿勢評分與建議</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Right Column: Real-time Analysis & Checklist -->
+    <div class="flex flex-col gap-4">
+      <div class="bg-slate-800 rounded-2xl p-5 border border-slate-700 shadow-xl flex-1 flex flex-col justify-between">
+        <div>
+          <div class="flex justify-between items-center border-b border-slate-700 pb-3 mb-4 flex-wrap gap-2">
+            <h2 class="font-bold text-lg text-white flex items-center">
+              <i data-lucide="activity" class="w-5 h-5 text-blue-400 mr-2"></i> 即時指標比對
+            </h2>
+            <div class="flex items-center space-x-2">
+              <button onclick="openRefModal(currentMode)" class="text-xs bg-blue-600 hover:bg-blue-500 text-white font-medium px-2.5 py-1.5 rounded-lg transition flex items-center space-x-1 shadow">
+                <i data-lucide="book-open-check" class="w-3.5 h-3.5"></i>
+                <span id="refBtnLabel">正確「各就位」示範圖</span>
+              </button>
+              <span id="modeBadge" class="text-xs font-semibold px-2.5 py-1 bg-blue-500/20 text-blue-300 rounded-full border border-blue-500/30">
+                各就位
+              </span>
+            </div>
+          </div>
+
+          <!-- Live Joint Angle Telemetry Strip -->
+          <div class="grid grid-cols-4 gap-2 mb-4">
+            <div class="bg-slate-900/80 border border-slate-700/70 rounded-xl p-2 text-center">
+              <div class="text-[10px] text-slate-400">前膝角</div>
+              <div id="angleFrontKnee" class="text-sm font-mono font-bold text-sky-300 mt-0.5">--°</div>
+            </div>
+            <div class="bg-slate-900/80 border border-slate-700/70 rounded-xl p-2 text-center">
+              <div class="text-[10px] text-slate-400">後膝角</div>
+              <div id="angleBackKnee" class="text-sm font-mono font-bold text-sky-300 mt-0.5">--°</div>
+            </div>
+            <div class="bg-slate-900/80 border border-slate-700/70 rounded-xl p-2 text-center">
+              <div class="text-[10px] text-slate-400">手肘角</div>
+              <div id="angleElbow" class="text-sm font-mono font-bold text-sky-300 mt-0.5">--°</div>
+            </div>
+            <div class="bg-slate-900/80 border border-slate-700/70 rounded-xl p-2 text-center">
+              <div id="angleTorsoLabel" class="text-[10px] text-slate-400">臀肩傾角</div>
+              <div id="angleTorso" class="text-sm font-mono font-bold text-sky-300 mt-0.5">--°</div>
+            </div>
+          </div>
+
+          <!-- Real-time metrics (4 criteria) -->
+          <div class="space-y-3">
+            <!-- Metric 1 -->
+            <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-700/50">
+              <div class="flex justify-between text-sm mb-1">
+                <span class="text-slate-300 font-medium flex items-center">
+                  <span id="m1IconWrap" class="inline-flex items-center mr-1.5 text-slate-400"><i data-lucide="circle-dashed" class="w-4 h-4"></i></span>
+                  <span id="m1Title">雙臂伸直垂直支撐</span>
+                </span>
+                <span id="m1Status" class="font-semibold text-slate-400">待測</span>
+              </div>
+              <p id="m1Advice" class="text-xs text-slate-400 leading-relaxed">雙手略寬於肩，虎口向前支撐於起跑線後，手肘伸直。</p>
+            </div>
+
+            <!-- Metric 2 -->
+            <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-700/50">
+              <div class="flex justify-between text-sm mb-1">
+                <span class="text-slate-300 font-medium flex items-center">
+                  <span id="m2IconWrap" class="inline-flex items-center mr-1.5 text-slate-400"><i data-lucide="circle-dashed" class="w-4 h-4"></i></span>
+                  <span id="m2Title">後膝著地、前膝向前</span>
+                </span>
+                <span id="m2Status" class="font-semibold text-slate-400">待測</span>
+              </div>
+              <p id="m2Advice" class="text-xs text-slate-400 leading-relaxed">後腳膝蓋輕觸地面，前腳腳掌穩踏前起跑器。</p>
+            </div>
+
+            <!-- Metric 3 -->
+            <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-700/50">
+              <div class="flex justify-between text-sm mb-1">
+                <span class="text-slate-300 font-medium flex items-center">
+                  <span id="m3IconWrap" class="inline-flex items-center mr-1.5 text-slate-400"><i data-lucide="circle-dashed" class="w-4 h-4"></i></span>
+                  <span id="m3Title">軀幹平直、臀部低於肩</span>
+                </span>
+                <span id="m3Status" class="font-semibold text-slate-400">待測</span>
+              </div>
+              <p id="m3Advice" class="text-xs text-slate-400 leading-relaxed">背部保持平直放鬆，臀部高度不應高於肩膀。</p>
+            </div>
+
+            <!-- Metric 4 -->
+            <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-700/50">
+              <div class="flex justify-between text-sm mb-1">
+                <span class="text-slate-300 font-medium flex items-center">
+                  <span id="m4IconWrap" class="inline-flex items-center mr-1.5 text-slate-400"><i data-lucide="circle-dashed" class="w-4 h-4"></i></span>
+                  <span id="m4Title">頭頸自然延伸（不抬頭）</span>
+                </span>
+                <span id="m4Status" class="font-semibold text-slate-400">待測</span>
+              </div>
+              <p id="m4Advice" class="text-xs text-slate-400 leading-relaxed">視線望向起跑線前下方約 0.5–1 米，頭與脊柱成一直線。</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Quick Guidance -->
+        <div class="mt-4 bg-blue-950/40 border border-blue-800/50 p-3.5 rounded-xl text-xs text-blue-200">
+          <div class="font-bold flex items-center text-blue-300 mb-1">
+            <i data-lucide="info" class="w-4 h-4 mr-1"></i> 計分與拍攝提示
+          </div>
+          <p id="scoringRuleHint" class="leading-relaxed">
+            每階段共設 4 項動作要點，每符合一項計 25 分（滿分 100 分）。請將鏡頭置於跑手正側面約 2–3 米距離，確保頭、手及雙腳均在畫面內。
+          </p>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Assessment Snapshot Modal -->
+  <div id="reportModal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4 overflow-y-auto">
+    <div class="bg-slate-800 border border-slate-700 w-full max-w-lg rounded-2xl p-6 shadow-2xl relative my-8">
+
+      <button onclick="closeReport()" class="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-700">
+        <i data-lucide="x" class="w-6 h-6"></i>
+      </button>
+
+      <div class="text-center mb-5">
+        <span id="reportBadge" class="text-xs font-semibold px-3 py-1 bg-blue-500/20 text-blue-300 rounded-full border border-blue-500/30">
+          蹲踞式起跑診斷報告
+        </span>
+        <h3 class="text-2xl font-bold text-white mt-2">起跑姿勢評分報告</h3>
+        <p class="text-xs text-slate-400 mt-1" id="reportTime">檢測時間：--</p>
+      </div>
+
+      <!-- Score display & Key Angles -->
+      <div class="flex items-center justify-center gap-6 my-5">
+        <div id="reportScoreRing" class="relative flex items-center justify-center w-28 h-28 rounded-full border-4 border-blue-500 bg-slate-900 shadow-inner">
+          <div class="text-center">
+            <span id="reportScore" class="text-4xl font-extrabold text-blue-400">--</span>
+            <span class="text-xs text-slate-400 block">/ 100分</span>
+          </div>
+        </div>
+        <div id="reportAnglesBox" class="bg-slate-900/70 border border-slate-700 rounded-xl px-4 py-2.5 text-xs space-y-1.5 min-w-[155px]">
+          <!-- Populated dynamically -->
+        </div>
+      </div>
+
+      <!-- Snapshot Image Preview with Skeleton -->
+      <div class="mb-4 bg-slate-900 p-2 rounded-xl border border-slate-700/80">
+        <div class="text-xs text-slate-400 mb-1.5 px-1 flex items-center justify-between">
+          <span class="font-semibold text-slate-300 flex items-center">
+            <i data-lucide="image" class="w-3.5 h-3.5 mr-1 text-blue-400"></i> 擷取骨架與角度快照
+          </span>
+          <span class="text-[10px] text-slate-500">※ 純當下顯示，不存底 / 不上傳</span>
+        </div>
+        <div class="rounded-lg overflow-hidden border border-slate-800 bg-black flex items-center justify-center max-h-[220px]">
+          <img id="reportSnapshotImg" src="" alt="起跑姿勢骨架擷取畫面" class="max-h-[220px] w-auto object-contain">
+        </div>
+      </div>
+
+      <!-- Detailed Feedback List -->
+      <div class="space-y-3 mb-5" id="reportDetails">
+        <!-- Populated dynamically -->
+      </div>
+
+      <!-- Action Footer -->
+      <div class="flex gap-3">
+        <a id="downloadSnapshotBtn" href="#" download="crouch-start-report.png" class="flex-1 py-2.5 bg-slate-700 hover:bg-slate-600 text-slate-100 font-semibold rounded-xl shadow transition flex items-center justify-center space-x-1.5 text-sm">
+          <i data-lucide="download" class="w-4 h-4"></i>
+          <span>儲存快照圖片</span>
+        </a>
+        <button onclick="closeReport()" class="flex-1 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold rounded-xl shadow transition text-sm">
+          確定 / 繼續練習
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Reference Biomechanical Diagram Modal -->
+  <div id="refImageModal" class="fixed inset-0 bg-black/85 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4 overflow-y-auto">
+    <div class="bg-slate-800 border border-slate-700 w-full max-w-2xl rounded-2xl p-6 shadow-2xl relative my-8">
+      <button onclick="closeRefModal()" class="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-700">
+        <i data-lucide="x" class="w-6 h-6"></i>
+      </button>
+
+      <div class="text-center mb-4">
+        <h3 id="refModalTitle" class="text-xl font-bold text-white flex items-center justify-center">
+          <i data-lucide="book-open" class="w-5 h-5 mr-2 text-blue-400"></i> 正確起跑姿勢示範圖
+        </h3>
+        <p class="text-xs text-slate-400 mt-1">請切換下方起跑類型及階段，對照身體姿勢與標準關節角度</p>
+      </div>
+
+      <!-- Modal Phase Switcher -->
+      <div class="flex justify-center mb-4">
+        <div class="flex flex-wrap justify-center bg-slate-900 p-1 rounded-xl border border-slate-700 gap-1">
+          <button id="refTabMarks" onclick="renderRefDiagram('marks')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition bg-blue-600 text-white">
+            蹲踞式：各就位
+          </button>
+          <button id="refTabSet" onclick="renderRefDiagram('set')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white">
+            蹲踞式：預備
+          </button>
+          <button id="refTabStanding" onclick="renderRefDiagram('standing')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white">
+            站立式起跑
+          </button>
+        </div>
+      </div>
+
+      <div id="refDiagramContainer" class="rounded-xl overflow-hidden border border-slate-700 bg-slate-900 p-3 flex flex-col items-center justify-center">
+        <!-- SVG diagram injected dynamically -->
+      </div>
+
+      <div id="refKeyPointsList" class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-300">
+        <!-- Key points injected dynamically -->
+      </div>
+
+      <div class="mt-5 text-center">
+        <button onclick="closeRefModal()" class="px-6 py-2 bg-slate-700 hover:bg-slate-600 text-white text-sm font-semibold rounded-xl transition">
+          關閉參考圖
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Footer -->
+  <footer class="bg-slate-900 border-t border-slate-800 py-4 px-4 text-center mt-auto">
+    <p class="text-xs md:text-sm text-slate-400 font-medium">
+      田徑體育教學輔助工具 ｜ 蹲踞式與站立式起跑（側面）姿勢評估小系統 ｜ 基於 MediaPipe Pose 即時骨架分析
+    </p>
+  </footer>
+
+  <script>
+    // =========================================================================
+    // Application State & Configuration
+    // =========================================================================
+    let currentMode = 'marks'; // 'marks' | 'set' | 'standing'
+    let lastCrouchPhase = 'marks';
+    let sourceMode = 'camera'; // 'camera' | 'image' | 'video'
+    let isCameraActive = true;
+    let isMirrored = false;
+    let selectedDeviceId = null;
+    let currentStream = null;
+    let poseInstance = null;
+    let poseReady = false;
+    let animFrameId = null;
+    let currentZoom = 1.0;
+    let uploadedImageEl = null;
+    let isProcessingFrame = false;
+
+    // Exponential Moving Average state for angle smoothing in live mode
+    let smoothedAngles = { frontKnee: null, backKnee: null, elbow: null, torso: null };
+
+    // Elements
+    const videoElement = document.getElementById('videoElement');
+    const uploadedVideoElement = document.getElementById('uploadedVideoElement');
+    const canvasElement = document.getElementById('canvasElement');
+    const canvasCtx = canvasElement.getContext('2d');
+    const loadingOverlay = document.getElementById('loading');
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const facingBadge = document.getElementById('facingBadge');
+    const facingIconWrap = document.getElementById('facingIconWrap');
+    const facingText = document.getElementById('facingText');
+    const liveScoreEl = document.getElementById('liveScore');
+
+    // Track last rendered dynamic icon names to avoid calling lucide.createIcons() at 30fps
+    const lastIconState = { facing: null, metrics: [null, null, null, null] };
+    const cameraSelect = document.getElementById('cameraSelect');
+    const zoomRange = document.getElementById('zoomRange');
+    const zoomValueText = document.getElementById('zoomValueText');
+
+    // Mode Specifications (Labels & Guidelines)
+    const MODE_CONFIG = {
+      marks: {
+        badge: '各就位',
+        refBtn: '正確「各就位」示範圖',
+        guidelineTitle: '「各就位」動作要點',
+        checklist: [
+          '雙臂伸直垂直撐於線後',
+          '後腳膝蓋輕觸地面',
+          '軀幹平直、臀部低於肩',
+          '頭頸自然延伸（不抬頭）'
+        ],
+        metrics: [
+          { title: '雙臂伸直垂直支撐', defaultAdvice: '雙手略寬於肩，虎口向前支撐於起跑線後，手肘伸直。' },
+          { title: '後膝著地、前膝向前', defaultAdvice: '後腳膝蓋輕觸地面，前腳腳掌穩踏前起跑器。' },
+          { title: '軀幹平直、臀部低於肩', defaultAdvice: '背部保持平直放鬆，臀部高度不應高於肩膀。' },
+          { title: '頭頸自然延伸（不抬頭）', defaultAdvice: '視線望向起跑線前下方約 0.5–1 米，頭與脊柱成一直線。' }
+        ]
+      },
+      set: {
+        badge: '蹲踞式 · 預備',
+        refBtn: '正確「預備」示範圖',
+        guidelineTitle: '「預備」動作要點',
+        checklist: [
+          '臀部抬起高於肩部',
+          '前膝約 90°–115°、後膝約 115°–145°',
+          '雙臂伸直、重心略前移',
+          '頭頸與軀幹成一直線'
+        ],
+        metrics: [
+          { title: '臀部抬起高於肩部', defaultAdvice: '臀部平穩抬起至略高於肩膀，形成前傾蓄力姿勢。' },
+          { title: '前後膝角標準（前90° / 後125°）', defaultAdvice: '雙膝離地，前膝約 90°–115°，後膝約 115°–145°。' },
+          { title: '雙臂伸直、重心前移', defaultAdvice: '雙臂保持伸直，雙肩移至雙手正上方或略微超前。' },
+          { title: '頭頸與軀幹成一直線', defaultAdvice: '保持視線向下，切勿過早抬頭望向終點。' }
+        ]
+      },
+      standing: {
+        badge: '站立式起跑',
+        refBtn: '正確「站立式」示範圖',
+        guidelineTitle: '「站立式起跑」動作要點',
+        checklist: [
+          '雙腳前後開立、雙膝微屈',
+          '上身前傾、重心落於前腳',
+          '雙臂屈肘一前一後蓄力',
+          '頭頸自然向前望向跑道'
+        ],
+        metrics: [
+          { title: '雙腳前後開立、雙膝微屈', defaultAdvice: '前腳置於起跑線後，後腳距前腳約一腳半，雙膝微屈蓄力。' },
+          { title: '上身前傾、重心落於前腳', defaultAdvice: '軀幹向前自然傾斜約 15°–45°，體重主要落於前腳掌。' },
+          { title: '雙臂屈肘一前一後蓄力', defaultAdvice: '異側臂在前、同側臂在後，手肘微彎約 60°–130° 預備擺臂。' },
+          { title: '頭頸自然延伸（望向前方）', defaultAdvice: '頭頸與前傾的軀幹保持一致，視線自然望向前方跑道。' }
+        ]
+      }
+    };
+
+    // Latest analysis state for Snapshot Modal
+    let latestAnalysis = createEmptyAnalysis();
+
+    function createEmptyAnalysis() {
+      return {
+        score: '--',
+        hasPerson: false,
+        notCrouching: false,
+        facingDir: 1,
+        angles: { frontKnee: null, backKnee: null, elbow: null, hipHeightDeg: null },
+        metrics: [
+          { pass: false, title: '', advice: '未偵測到人物' },
+          { pass: false, title: '', advice: '未偵測到人物' },
+          { pass: false, title: '', advice: '未偵測到人物' },
+          { pass: false, title: '', advice: '未偵測到人物' }
+        ],
+        issues: ['請確保畫面中有完整的側面起跑人物']
+      };
+    }
+
+    // =========================================================================
+    // UI Mode & Guideline Helpers
+    // =========================================================================
+    lucide.createIcons();
+    applyModeUI();
+
+    function setStartType(type) {
+      if (type === 'standing') {
+        setMode('standing');
+      } else {
+        setMode(lastCrouchPhase || 'marks');
+      }
+    }
+
+    function setMode(mode) {
+      currentMode = mode;
+      if (mode === 'marks' || mode === 'set') {
+        lastCrouchPhase = mode;
+      }
+      smoothedAngles = { frontKnee: null, backKnee: null, elbow: null, torso: null };
+      lastIconState.metrics = [null, null, null, null];
+      applyModeUI();
+
+      // Re-run analysis immediately if viewing a static uploaded image or paused video
+      if (sourceMode === 'image' && uploadedImageEl) {
+        sendImageToPose(uploadedImageEl);
+      } else if (sourceMode === 'video' && uploadedVideoElement.paused && uploadedVideoElement.readyState >= 2) {
+        sendImageToPose(uploadedVideoElement);
+      }
+    }
+
+    function applyModeUI() {
+      const cfg = MODE_CONFIG[currentMode];
+      const btnTypeCrouch = document.getElementById('btnTypeCrouch');
+      const btnTypeStanding = document.getElementById('btnTypeStanding');
+      const crouchPhaseSwitch = document.getElementById('crouchPhaseSwitch');
+      const btnMarks = document.getElementById('btnMarksMode');
+      const btnSet = document.getElementById('btnSetMode');
+
+      if (currentMode === 'standing') {
+        btnTypeStanding.className = 'flex items-center px-3.5 py-2 rounded-lg text-sm font-semibold transition-all bg-violet-600 text-white shadow';
+        btnTypeCrouch.className = 'flex items-center px-3.5 py-2 rounded-lg text-sm font-semibold transition-all text-slate-400 hover:text-white';
+        crouchPhaseSwitch.classList.add('hidden');
+      } else {
+        btnTypeCrouch.className = 'flex items-center px-3.5 py-2 rounded-lg text-sm font-semibold transition-all bg-blue-600 text-white shadow';
+        btnTypeStanding.className = 'flex items-center px-3.5 py-2 rounded-lg text-sm font-semibold transition-all text-slate-400 hover:text-white';
+        crouchPhaseSwitch.classList.remove('hidden');
+
+        if (currentMode === 'marks') {
+          btnMarks.className = 'flex items-center px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all bg-sky-600 text-white shadow';
+          btnSet.className = 'flex items-center px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all text-slate-400 hover:text-white';
+        } else {
+          btnSet.className = 'flex items-center px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all bg-emerald-600 text-white shadow';
+          btnMarks.className = 'flex items-center px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all text-slate-400 hover:text-white';
+        }
+      }
+
+      document.getElementById('angleTorsoLabel').innerText = currentMode === 'standing' ? '軀幹前傾' : '臀肩傾角';
+      document.getElementById('modeBadge').innerText = cfg.badge;
+      document.getElementById('modeBadge').className = currentMode === 'marks'
+        ? 'text-xs font-semibold px-2.5 py-1 bg-blue-500/20 text-blue-300 rounded-full border border-blue-500/30'
+        : currentMode === 'set'
+          ? 'text-xs font-semibold px-2.5 py-1 bg-emerald-500/20 text-emerald-300 rounded-full border border-emerald-500/30'
+          : 'text-xs font-semibold px-2.5 py-1 bg-violet-500/20 text-violet-300 rounded-full border border-violet-500/30';
+
+      document.getElementById('refBtnLabel').innerText = cfg.refBtn;
+      document.getElementById('guidelineTitle').innerText = cfg.guidelineTitle;
+      document.getElementById('checklistGuideline').innerHTML = cfg.checklist.map(item => `<li>${item}</li>`).join('');
+
+      cfg.metrics.forEach((m, idx) => {
+        const n = idx + 1;
+        document.getElementById(`m${n}Title`).innerText = m.title;
+        document.getElementById(`m${n}Advice`).innerText = m.defaultAdvice;
+        document.getElementById(`m${n}Status`).innerText = '待測';
+        document.getElementById(`m${n}Status`).className = 'font-semibold text-slate-400';
+        const wrap = document.getElementById(`m${n}IconWrap`);
+        wrap.className = 'inline-flex items-center mr-1.5 text-slate-400';
+        wrap.innerHTML = '<i data-lucide="circle-dashed" class="w-4 h-4"></i>';
+      });
+      lucide.createIcons();
+    }
+
+    // =========================================================================
+    // MediaPipe Pose Initialization
+    // =========================================================================
+    function initPose() {
+      poseInstance = new Pose({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`
+      });
+
+      poseInstance.setOptions({
+        modelComplexity: 1,
+        smoothLandmarks: true,
+        enableSegmentation: false,
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5
+      });
+
+      poseInstance.onResults(onPoseResults);
+      poseReady = true;
+      startCamera();
+    }
+
+    // =========================================================================
+    // Camera & Media Source Management
+    // =========================================================================
+    async function populateCameraDevices() {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoDevices = devices.filter(d => d.kind === 'videoinput');
+        cameraSelect.innerHTML = '<option value="">預設鏡頭</option>';
+        videoDevices.forEach((device, idx) => {
+          const opt = document.createElement('option');
+          opt.value = device.deviceId;
+          opt.text = device.label || `攝影機 ${idx + 1}`;
+          if (selectedDeviceId === device.deviceId) opt.selected = true;
+          cameraSelect.appendChild(opt);
+        });
+      } catch (err) {
+        console.warn('無法列出攝影機清單:', err);
+      }
+    }
+
+    async function startCamera() {
+      stopAllMediaLoop();
+      sourceMode = 'camera';
+      document.getElementById('backToCamBtn').classList.add('hidden');
+      document.getElementById('videoPlaybackBar').classList.add('hidden');
+      document.getElementById('toggleCamBtn').classList.remove('hidden');
+      cameraSelect.classList.remove('hidden');
+
+      const retryBtn = document.getElementById('retryCamBtn');
+      const spinner = document.getElementById('loadingSpinner');
+      retryBtn.classList.add('hidden');
+      spinner.classList.remove('hidden');
+
+      let constraints = { video: { facingMode: { ideal: 'environment' } } };
+      if (selectedDeviceId) {
+        constraints = { video: { deviceId: { exact: selectedDeviceId } } };
+      }
+
+      try {
+        currentStream = await navigator.mediaDevices.getUserMedia(constraints);
+        videoElement.srcObject = currentStream;
+        await videoElement.play();
+        onCameraReady();
+      } catch (err) {
+        console.warn('後置相機開啟失敗，嘗試退回通用相機：', err);
+        try {
+          selectedDeviceId = null;
+          currentStream = await navigator.mediaDevices.getUserMedia({ video: true });
+          videoElement.srcObject = currentStream;
+          await videoElement.play();
+          onCameraReady();
+        } catch (fallbackErr) {
+          console.error('相機啟動錯誤：', fallbackErr);
+          spinner.classList.add('hidden');
+          document.getElementById('loadingText').innerText = '無法存取攝影機';
+          document.getElementById('loadingSubtext').innerText = '請授權瀏覽器存取攝影機權限，或點擊下方按鈕上傳側拍相片 / 影片進行評估。';
+          retryBtn.classList.remove('hidden');
+        }
+      }
+    }
+
+    async function onCameraReady() {
+      isCameraActive = true;
+      document.getElementById('camBtnText').innerText = '暫停鏡頭';
+      loadingOverlay.classList.add('hidden');
+      await populateCameraDevices();
+      applyHardwareZoom(currentZoom);
+      processVideoFrame();
+    }
+
+    function stopCameraStream() {
+      if (currentStream) {
+        currentStream.getTracks().forEach(t => t.stop());
+        currentStream = null;
+      }
+    }
+
+    function stopAllMediaLoop() {
+      if (animFrameId) {
+        cancelAnimationFrame(animFrameId);
+        animFrameId = null;
+      }
+      stopCameraStream();
+      uploadedVideoElement.pause();
+    }
+
+    async function sendImageToPose(sourceEl) {
+      if (!poseReady || isProcessingFrame) return;
+      isProcessingFrame = true;
+      try {
+        await poseInstance.send({ image: sourceEl });
+      } catch (err) {
+        console.error('Pose 運算錯誤:', err);
+      } finally {
+        isProcessingFrame = false;
+      }
+    }
+
+    async function processVideoFrame() {
+      if (sourceMode === 'camera') {
+        if (!isCameraActive || videoElement.paused || videoElement.ended) return;
+        if (videoElement.readyState >= 2) {
+          await sendImageToPose(videoElement);
+        }
+        animFrameId = requestAnimationFrame(processVideoFrame);
+      } else if (sourceMode === 'video') {
+        if (uploadedVideoElement.readyState >= 2 && !uploadedVideoElement.paused && !uploadedVideoElement.ended) {
+          await sendImageToPose(uploadedVideoElement);
+          updateVideoSeekUI();
+        }
+        if (!uploadedVideoElement.paused && !uploadedVideoElement.ended) {
+          animFrameId = requestAnimationFrame(processVideoFrame);
+        }
+      }
+    }
+
+    function switchSelectedCamera() {
+      selectedDeviceId = cameraSelect.value;
+      loadingOverlay.classList.remove('hidden');
+      startCamera();
+    }
+
+    function retryCamera() {
+      loadingOverlay.classList.remove('hidden');
+      document.getElementById('loadingText').innerText = '正在重新啟動相機...';
+      startCamera();
+    }
+
+    function toggleCamera() {
+      if (sourceMode !== 'camera') return;
+      isCameraActive = !isCameraActive;
+      const camBtnText = document.getElementById('camBtnText');
+      if (isCameraActive) {
+        camBtnText.innerText = '暫停鏡頭';
+        statusDot.className = 'w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse';
+        statusText.innerText = '檢測中...';
+        processVideoFrame();
+      } else {
+        camBtnText.innerText = '開啟鏡頭';
+        statusDot.className = 'w-2.5 h-2.5 rounded-full bg-red-500';
+        statusText.innerText = '鏡頭已暫停';
+        if (animFrameId) cancelAnimationFrame(animFrameId);
+      }
+    }
+
+    // Zoom & Mirror Controls
+    async function applyHardwareZoom(zoomLevel) {
+      if (!currentStream) return;
+      const track = currentStream.getVideoTracks()[0];
+      if (!track) return;
+      try {
+        const capabilities = track.getCapabilities ? track.getCapabilities() : {};
+        if (capabilities.zoom) {
+          const minZoom = capabilities.zoom.min || 1;
+          const maxZoom = capabilities.zoom.max || 3;
+          const targetZoom = Math.min(Math.max(zoomLevel, minZoom), maxZoom);
+          await track.applyConstraints({ advanced: [{ zoom: targetZoom }] });
+        }
+      } catch (err) {
+        // Fallback to digital canvas zoom silently
+      }
+    }
+
+    function onZoomSliderChange(val) {
+      currentZoom = parseFloat(val);
+      zoomValueText.innerText = currentZoom.toFixed(1) + 'x';
+      applyHardwareZoom(currentZoom);
+      redrawStaticIfNeeded();
+    }
+
+    function changeZoom(delta) {
+      let newZoom = Math.min(Math.max(currentZoom + delta, 1.0), 3.0);
+      newZoom = Math.round(newZoom * 10) / 10;
+      currentZoom = newZoom;
+      zoomRange.value = newZoom;
+      zoomValueText.innerText = newZoom.toFixed(1) + 'x';
+      applyHardwareZoom(currentZoom);
+      redrawStaticIfNeeded();
+    }
+
+    function toggleMirror() {
+      isMirrored = !isMirrored;
+      document.getElementById('mirrorBtnText').innerText = isMirrored ? '鏡像：開' : '鏡像：關';
+      const btn = document.getElementById('mirrorBtn');
+      btn.className = isMirrored
+        ? 'bg-blue-600/90 backdrop-blur-md px-3 py-2 rounded-xl border border-blue-400 text-xs font-medium text-white transition flex items-center space-x-1.5 shadow-lg'
+        : 'bg-slate-900/85 backdrop-blur-md px-3 py-2 rounded-xl border border-slate-700/80 text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition flex items-center space-x-1.5 shadow-lg';
+      redrawStaticIfNeeded();
+    }
+
+    function redrawStaticIfNeeded() {
+      if (sourceMode === 'image' && uploadedImageEl) {
+        sendImageToPose(uploadedImageEl);
+      } else if (sourceMode === 'video' && uploadedVideoElement.paused && uploadedVideoElement.readyState >= 2) {
+        sendImageToPose(uploadedVideoElement);
+      }
+    }
+
+    // =========================================================================
+    // Uploaded Image / Video Handling
+    // =========================================================================
+    function triggerFileUpload() {
+      document.getElementById('mediaUploadInput').click();
+    }
+
+    function handleMediaUpload(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+
+      stopAllMediaLoop();
+      loadingOverlay.classList.add('hidden');
+      smoothedAngles = { frontKnee: null, backKnee: null, elbow: null, torso: null };
+
+      document.getElementById('backToCamBtn').classList.remove('hidden');
+      document.getElementById('toggleCamBtn').classList.add('hidden');
+      cameraSelect.classList.add('hidden');
+
+      const fileURL = URL.createObjectURL(file);
+
+      if (file.type.startsWith('image/')) {
+        sourceMode = 'image';
+        document.getElementById('videoPlaybackBar').classList.add('hidden');
+        const img = new Image();
+        img.onload = async () => {
+          uploadedImageEl = img;
+          await sendImageToPose(img);
+        };
+        img.src = fileURL;
+      } else if (file.type.startsWith('video/')) {
+        sourceMode = 'video';
+        uploadedImageEl = null;
+        document.getElementById('videoPlaybackBar').classList.remove('hidden');
+        uploadedVideoElement.src = fileURL;
+        uploadedVideoElement.onloadeddata = () => {
+          uploadedVideoElement.play();
+          updateVidPlayButton(false);
+          processVideoFrame();
+        };
+      }
+      event.target.value = '';
+    }
+
+    function returnToLiveCamera() {
+      uploadedImageEl = null;
+      smoothedAngles = { frontKnee: null, backKnee: null, elbow: null, torso: null };
+      loadingOverlay.classList.remove('hidden');
+      document.getElementById('loadingText').innerText = '正在切換回即時攝影機...';
+      startCamera();
+    }
+
+    function toggleUploadedVideoPlay() {
+      if (sourceMode !== 'video') return;
+      if (uploadedVideoElement.paused || uploadedVideoElement.ended) {
+        uploadedVideoElement.play();
+        updateVidPlayButton(false);
+        processVideoFrame();
+      } else {
+        uploadedVideoElement.pause();
+        updateVidPlayButton(true);
+        if (animFrameId) cancelAnimationFrame(animFrameId);
+      }
+    }
+
+    function updateVidPlayButton(isPaused) {
+      document.getElementById('vidPlayText').innerText = isPaused ? '播放影片' : '暫停影片';
+      const wrap = document.getElementById('vidPlayIconWrap');
+      wrap.innerHTML = `<i data-lucide="${isPaused ? 'play' : 'pause'}" class="w-3.5 h-3.5"></i>`;
+      lucide.createIcons();
+    }
+
+    function seekUploadedVideo(pct) {
+      if (sourceMode !== 'video' || !uploadedVideoElement.duration) return;
+      uploadedVideoElement.currentTime = (pct / 100) * uploadedVideoElement.duration;
+      uploadedVideoElement.onseeked = async () => {
+        await sendImageToPose(uploadedVideoElement);
+        updateVideoSeekUI();
+      };
+    }
+
+    function updateVideoSeekUI() {
+      if (!uploadedVideoElement.duration) return;
+      const pct = (uploadedVideoElement.currentTime / uploadedVideoElement.duration) * 100;
+      document.getElementById('vidSeekBar').value = pct;
+      document.getElementById('vidTimeText').innerText = uploadedVideoElement.currentTime.toFixed(1) + 's';
+    }
+
+    // =========================================================================
+    // Pose Results Processing & Coordinate Mapping
+    // =========================================================================
+    function getSourceDimensions(img) {
+      if (img.videoWidth) return { w: img.videoWidth, h: img.videoHeight };
+      if (img.naturalWidth) return { w: img.naturalWidth, h: img.naturalHeight };
+      return { w: img.width || 640, h: img.height || 480 };
+    }
+
+    function mapLandmarkToCanvas(pt) {
+      const rawX = isMirrored ? (1 - pt.x) : pt.x;
+      const rawY = pt.y;
+      return {
+        x: (rawX - 0.5) * currentZoom * canvasElement.width + canvasElement.width / 2,
+        y: (rawY - 0.5) * currentZoom * canvasElement.height + canvasElement.height / 2,
+        visibility: pt.visibility ?? 1
+      };
+    }
+
+    function onPoseResults(results) {
+      const dims = getSourceDimensions(results.image);
+      canvasElement.width = dims.w;
+      canvasElement.height = dims.h;
+
+      const vW = canvasElement.width;
+      const vH = canvasElement.height;
+      const sw = vW / currentZoom;
+      const sh = vH / currentZoom;
+      const sx = (vW - sw) / 2;
+      const sy = (vH - sh) / 2;
+
+      canvasCtx.save();
+      canvasCtx.clearRect(0, 0, vW, vH);
+
+      if (isMirrored) {
+        canvasCtx.save();
+        canvasCtx.translate(vW, 0);
+        canvasCtx.scale(-1, 1);
+        canvasCtx.drawImage(results.image, sx, sy, sw, sh, 0, 0, vW, vH);
+        canvasCtx.restore();
+      } else {
+        canvasCtx.drawImage(results.image, sx, sy, sw, sh, 0, 0, vW, vH);
+      }
+
+      if (results.poseLandmarks) {
+        const analysis = analyzeStartPosture(results.poseLandmarks, vW, vH);
+        latestAnalysis = analysis;
+
+        drawPoseOverlay(results.poseLandmarks, analysis);
+        updateUIWithAnalysis(analysis);
+      } else {
+        statusDot.className = 'w-2.5 h-2.5 rounded-full bg-yellow-500 animate-pulse';
+        statusText.innerText = '尋找跑手中...';
+        facingBadge.classList.add('hidden');
+        liveScoreEl.innerText = '--';
+        liveScoreEl.className = 'text-3xl font-extrabold text-slate-400';
+        resetAngleTelemetry();
+        latestAnalysis = createEmptyAnalysis();
+      }
+
+      canvasCtx.restore();
+    }
+
+    // =========================================================================
+    // Biomechanical Geometry & Crouch Start Evaluation
+    // =========================================================================
+    function calcAngleDeg(A, B, C) {
+      const bax = A.x - B.x;
+      const bay = A.y - B.y;
+      const bcx = C.x - B.x;
+      const bcy = C.y - B.y;
+      const mag = Math.hypot(bax, bay) * Math.hypot(bcx, bcy);
+      if (mag < 1e-6) return 0;
+      const cosVal = Math.min(1, Math.max(-1, (bax * bcx + bay * bcy) / mag));
+      return Math.acos(cosVal) * (180 / Math.PI);
+    }
+
+    function avgVisiblePoint(p1, p2, minVis = 0.2) {
+      const v1 = p1 && (p1.visibility ?? 1) > minVis;
+      const v2 = p2 && (p2.visibility ?? 1) > minVis;
+      if (v1 && v2) {
+        return { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2, visibility: Math.min(p1.visibility ?? 1, p2.visibility ?? 1) };
+      }
+      if (v1) return p1;
+      if (v2) return p2;
+      return { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2, visibility: 0.1 };
+    }
+
+    function smoothValue(key, rawVal) {
+      if (rawVal === null || isNaN(rawVal)) return null;
+      if (sourceMode === 'image') return Math.round(rawVal);
+      if (smoothedAngles[key] === null) {
+        smoothedAngles[key] = rawVal;
+      } else {
+        smoothedAngles[key] = smoothedAngles[key] * 0.55 + rawVal * 0.45;
+      }
+      return Math.round(smoothedAngles[key]);
+    }
+
+    function analyzeStartPosture(lm, vW, vH) {
+      // Convert landmarks into pixel-proportional space (preserving true angles across aspect ratios)
+      const toPx = (idx) => {
+        const p = lm[idx];
+        const rx = isMirrored ? (1 - p.x) : p.x;
+        return { x: rx * vW, y: p.y * vH, visibility: p.visibility ?? 1 };
+      };
+
+      const nose = toPx(0);
+      const lEar = toPx(7), rEar = toPx(8);
+      const lShoulder = toPx(11), rShoulder = toPx(12);
+      const lElbow = toPx(13), rElbow = toPx(14);
+      const lWrist = toPx(15), rWrist = toPx(16);
+      const lHip = toPx(23), rHip = toPx(24);
+      const lKnee = toPx(25), rKnee = toPx(26);
+      const lAnkle = toPx(27), rAnkle = toPx(28);
+      const lFoot = toPx(31), rFoot = toPx(32);
+
+      const shoulderCenter = avgVisiblePoint(lShoulder, rShoulder, 0.25);
+      const hipCenter = avgVisiblePoint(lHip, rHip, 0.25);
+      const ear = (lEar.visibility >= rEar.visibility) ? lEar : rEar;
+
+      // Determine facing direction (+1 right, -1 left)
+      const torsoSpanX = shoulderCenter.x - hipCenter.x;
+      let facingDir = 1;
+      if (Math.abs(torsoSpanX) > 12) {
+        facingDir = torsoSpanX >= 0 ? 1 : -1;
+      } else if (ear.visibility > 0.35 && Math.abs(nose.x - ear.x) > 4) {
+        facingDir = (nose.x >= ear.x) ? 1 : -1;
+      } else {
+        facingDir = (nose.x >= shoulderCenter.x) ? 1 : -1;
+      }
+
+      // Select camera-facing arm (highest combined visibility)
+      const leftArmVis = lShoulder.visibility + lElbow.visibility + lWrist.visibility;
+      const rightArmVis = rShoulder.visibility + rElbow.visibility + rWrist.visibility;
+      const arm = leftArmVis >= rightArmVis
+        ? { shoulder: lShoulder, elbow: lElbow, wrist: lWrist }
+        : { shoulder: rShoulder, elbow: rElbow, wrist: rWrist };
+
+      // Distinguish Front Leg vs Back Leg by forward projection of ankle along facingDir
+      const leftForwardScore = ((lAnkle.visibility > 0.2 ? lAnkle.x : lKnee.x)) * facingDir;
+      const rightForwardScore = ((rAnkle.visibility > 0.2 ? rAnkle.x : rKnee.x)) * facingDir;
+
+      const frontLeg = leftForwardScore >= rightForwardScore
+        ? { hip: lHip, knee: lKnee, ankle: lAnkle, foot: lFoot, side: 'left' }
+        : { hip: rHip, knee: rKnee, ankle: rAnkle, foot: rFoot, side: 'right' };
+
+      const backLeg = leftForwardScore >= rightForwardScore
+        ? { hip: rHip, knee: rKnee, ankle: rAnkle, foot: rFoot, side: 'right' }
+        : { hip: lHip, knee: lKnee, ankle: lAnkle, foot: lFoot, side: 'left' };
+
+      // Compute key biomechanical angles
+      const rawFrontKneeAngle = calcAngleDeg(frontLeg.hip, frontLeg.knee, frontLeg.ankle);
+      const rawBackKneeAngle = calcAngleDeg(backLeg.hip, backLeg.knee, backLeg.ankle);
+      const rawElbowAngle = calcAngleDeg(arm.shoulder, arm.elbow, arm.wrist);
+
+      // Torso angle from vertical-upward (0 = upright, positive = forward lean when facingDir aligns)
+      const torsoFromVerticalDeg = Math.atan2(
+        Math.abs(shoulderCenter.x - hipCenter.x),
+        hipCenter.y - shoulderCenter.y
+      ) * (180 / Math.PI);
+
+      // Signed forward torso lean in standing mode; hip-above-shoulder angle in crouch mode
+      const rawTorsoMetric = currentMode === 'standing'
+        ? Math.atan2((shoulderCenter.x - hipCenter.x) * facingDir, Math.max(10, hipCenter.y - shoulderCenter.y)) * (180 / Math.PI)
+        : Math.atan2(shoulderCenter.y - hipCenter.y, Math.max(10, (shoulderCenter.x - hipCenter.x) * facingDir)) * (180 / Math.PI);
+
+      const frontKneeAngle = smoothValue('frontKnee', rawFrontKneeAngle);
+      const backKneeAngle = smoothValue('backKnee', rawBackKneeAngle);
+      const elbowAngle = smoothValue('elbow', rawElbowAngle);
+      const hipHeightDeg = smoothValue('torso', rawTorsoMetric);
+
+      // Head / Neck alignment relative to torso line (shared across all modes)
+      const headTarget = (ear.visibility > 0.35) ? ear : nose;
+      const torsoTheta = Math.atan2(-(shoulderCenter.y - hipCenter.y), (shoulderCenter.x - hipCenter.x) * facingDir) * (180 / Math.PI);
+      const headTheta = Math.atan2(-(headTarget.y - shoulderCenter.y), (headTarget.x - shoulderCenter.x) * facingDir) * (180 / Math.PI);
+      let neckLiftDeg = headTheta - torsoTheta;
+      while (neckLiftDeg > 180) neckLiftDeg -= 360;
+      while (neckLiftDeg < -180) neckLiftDeg += 360;
+
+      // -----------------------------------------------------------------------
+      // Mode Guard: Upright in Crouch Mode OR Crouching-on-Hands in Standing Mode
+      // -----------------------------------------------------------------------
+      const avgKnee = (rawFrontKneeAngle + rawBackKneeAngle) / 2;
+      const isStandingUpright = torsoFromVerticalDeg < 28 && avgKnee > 145 && hipCenter.y < frontLeg.knee.y;
+      const lowestWristY = Math.max(lWrist.y, rWrist.y);
+      const highestKneeY = Math.min(lKnee.y, rKnee.y);
+      const isCrouchingOnHands = lowestWristY > highestKneeY && torsoFromVerticalDeg > 55;
+
+      if (currentMode !== 'standing' && isStandingUpright) {
+        return {
+          score: '--',
+          hasPerson: true,
+          notCrouching: true,
+          mismatchText: '等待進入起跑姿勢...',
+          facingDir,
+          frontLeg,
+          backLeg,
+          arm,
+          hipCenter,
+          angles: { frontKnee: frontKneeAngle, backKnee: backKneeAngle, elbow: elbowAngle, hipHeightDeg },
+          metrics: MODE_CONFIG[currentMode].metrics.map(m => ({
+            pass: false,
+            title: m.title,
+            advice: '目前偵測為直立站姿，請雙手撐地進入側面「蹲踞式起跑」姿勢，或切換至「站立式起跑」模式。'
+          })),
+          issues: ['偵測到跑手目前為直立狀態，請雙手撐地進入「蹲踞式起跑」姿勢（或切換至「站立式起跑」模式）。']
+        };
+      }
+
+      if (currentMode === 'standing' && isCrouchingOnHands) {
+        return {
+          score: '--',
+          hasPerson: true,
+          notCrouching: true,
+          mismatchText: '偵測到蹲踞姿勢（請站起或切換模式）',
+          facingDir,
+          frontLeg,
+          backLeg,
+          arm,
+          hipCenter,
+          angles: { frontKnee: frontKneeAngle, backKnee: backKneeAngle, elbow: elbowAngle, hipHeightDeg },
+          metrics: MODE_CONFIG.standing.metrics.map(m => ({
+            pass: false,
+            title: m.title,
+            advice: '目前偵測到雙手撐地的蹲踞姿勢，請站起進行「站立式起跑」，或切換至「蹲踞式起跑」模式。'
+          })),
+          issues: ['偵測到目前為「蹲踞式」雙手撐地姿勢，請站起進行「站立式起跑」或切換至「蹲踞式起跑」模式！']
+        };
+      }
+
+      // -----------------------------------------------------------------------
+      // Evaluate 4 Criteria based on Current Mode ('marks' | 'set' | 'standing')
+      // -----------------------------------------------------------------------
+      let issues = [];
+      let m1 = { pass: true, title: MODE_CONFIG[currentMode].metrics[0].title, advice: '' };
+      let m2 = { pass: true, title: MODE_CONFIG[currentMode].metrics[1].title, advice: '' };
+      let m3 = { pass: true, title: MODE_CONFIG[currentMode].metrics[2].title, advice: '' };
+      let m4 = { pass: true, title: MODE_CONFIG[currentMode].metrics[3].title, advice: '' };
+
+      if (currentMode === 'standing') {
+        // 1. 雙腳前後開立、雙膝微屈
+        const legLen = Math.max(60, Math.hypot(frontLeg.hip.x - frontLeg.ankle.x, frontLeg.hip.y - frontLeg.ankle.y));
+        const footStagger = Math.abs(frontLeg.ankle.x - backLeg.ankle.x);
+        const staggerOk = footStagger >= legLen * 0.22;
+        const frontKneeOk = rawFrontKneeAngle >= 118 && rawFrontKneeAngle <= 165;
+        const backKneeOk = rawBackKneeAngle >= 120 && rawBackKneeAngle <= 170;
+
+        if (!staggerOk) {
+          m1.pass = false;
+          m1.advice = '雙腳前後距離太近！請將雙腳前後開立約一腳半距離，前腳穩踏起跑線後。';
+          issues.push('雙腳未明顯前後開立');
+        } else if (!frontKneeOk || !backKneeOk) {
+          m1.pass = false;
+          let msgs = [];
+          if (!frontKneeOk) {
+            msgs.push(rawFrontKneeAngle < 118
+              ? `前膝過屈（${frontKneeAngle}°，建議 125°–160°）`
+              : `前膝太直未微屈（${frontKneeAngle}°，建議 125°–160°）`);
+          }
+          if (!backKneeOk) {
+            msgs.push(rawBackKneeAngle < 120
+              ? `後膝過屈（${backKneeAngle}°，建議 130°–165°）`
+              : `後膝過直鎖死（${backKneeAngle}°，建議 130°–165°）`);
+          }
+          m1.advice = `${msgs.join('；')}，請保持雙膝彈性微屈。`;
+          issues.push(...msgs);
+        } else {
+          m1.advice = `雙腳前後開立穩固，前膝 ${frontKneeAngle}°、後膝 ${backKneeAngle}° 微屈蓄力良好。`;
+        }
+
+        // 2. 上身前傾、重心落於前腳
+        if (rawTorsoMetric < 14) {
+          m2.pass = false;
+          m2.advice = `上身前傾不足（目前約 ${hipHeightDeg}°）！請將軀幹向前傾約 15°–45°，重心壓向前腳。`;
+          issues.push(`上身前傾不足（${hipHeightDeg}°）`);
+        } else if (rawTorsoMetric > 48) {
+          m2.pass = false;
+          m2.advice = `上身前彎過度（目前約 ${hipHeightDeg}°），背部應保持平直挺拔，免致重心過前失衡。`;
+          issues.push(`上身前傾過大（${hipHeightDeg}°）`);
+        } else {
+          m2.advice = `上身前傾角度理想（${hipHeightDeg}°），重心穩落於前腳掌。`;
+        }
+
+        // 3. 雙臂屈肘一前一後蓄力
+        const rawLElbow = calcAngleDeg(lShoulder, lElbow, lWrist);
+        const rawRElbow = calcAngleDeg(rShoulder, rElbow, rWrist);
+        const armBentOk = (rawElbowAngle >= 50 && rawElbowAngle <= 140) ||
+          ((lElbow.visibility > 0.35 && rawLElbow >= 50 && rawLElbow <= 140) &&
+           (rElbow.visibility > 0.35 && rawRElbow >= 50 && rawRElbow <= 140));
+        const wristRaised = arm.wrist.y < hipCenter.y + legLen * 0.16;
+
+        if (!armBentOk || !wristRaised) {
+          m3.pass = false;
+          m3.advice = `手肘過於伸直或雙臂下垂（目前肘角 ${elbowAngle}°）！請屈肘約 90°，異側臂在前、同側臂在後預備擺臂。`;
+          issues.push(`雙臂未屈肘蓄力（肘角 ${elbowAngle}°）`);
+        } else {
+          m3.advice = `雙臂屈肘約 ${elbowAngle}° 預備擺臂，配合起跑節奏良好。`;
+        }
+
+        // 4. 頭頸自然延伸（望向前方跑道）
+        const maxNeckLift = (ear.visibility > 0.35) ? 34 : 25;
+        const minNeckLift = (ear.visibility > 0.35) ? -36 : -45;
+        const hasEarAndNose = ear.visibility > 0.35 && nose.visibility > 0.35;
+        const headPitchDeg = hasEarAndNose
+          ? Math.atan2(ear.y - nose.y, Math.max(4, (nose.x - ear.x) * facingDir)) * (180 / Math.PI)
+          : 0;
+        if (neckLiftDeg > maxNeckLift || (hasEarAndNose && headPitchDeg > 20)) {
+          m4.pass = false;
+          m4.advice = '頭部仰起過高！請讓頭頸順著前傾軀幹自然延伸，視線平望前方跑道。';
+          issues.push('頭部過度後仰');
+        } else if (neckLiftDeg < minNeckLift) {
+          m4.pass = false;
+          m4.advice = '過度低頭看腳尖！請略抬視線望向前方約 3–5 米跑道。';
+          issues.push('頭部過度低垂');
+        } else {
+          m4.advice = '頭頸與軀幹自然延伸，視線集中跑道前方。';
+        }
+      } else {
+        // CROUCH START ('marks' | 'set')
+        // Arm vertical / forward support lean angle (+ = shoulder ahead of wrist)
+        const armForwardDeg = Math.atan2(
+          (arm.shoulder.x - arm.wrist.x) * facingDir,
+          Math.max(10, arm.wrist.y - arm.shoulder.y)
+        ) * (180 / Math.PI);
+
+        // Ground reference estimation (lowest y among wrist and feet)
+        const groundY = Math.max(
+          arm.wrist.y,
+          frontLeg.foot.visibility > 0.2 ? frontLeg.foot.y : frontLeg.ankle.y,
+          backLeg.foot.visibility > 0.2 ? backLeg.foot.y : backLeg.ankle.y
+        );
+        const crouchBodyHeight = Math.max(40, groundY - Math.min(shoulderCenter.y, hipCenter.y));
+
+        if (currentMode === 'marks') {
+          // 1. 雙臂伸直垂直支撐
+          const elbowOk = rawElbowAngle >= 152;
+          const armVertOk = armForwardDeg >= -18 && armForwardDeg <= 24;
+          if (!elbowOk) {
+            m1.pass = false;
+            m1.advice = `手肘略彎（約 ${elbowAngle}°），雙臂應完全伸直（≥155°）穩固撐地。`;
+            issues.push(`雙臂未伸直（目前肘角約 ${elbowAngle}°）`);
+          } else if (!armVertOk) {
+            m1.pass = false;
+            m1.advice = armForwardDeg < -18
+              ? '肩膀過於靠後，請將雙肩移至雙手正上方垂直支撐。'
+              : '身體重心過度前傾壓過雙手，請保持雙臂接近垂直地面。';
+            issues.push('雙臂支撐角度偏離垂直線');
+          } else {
+            m1.advice = `雙臂伸直（${elbowAngle}°）且垂直支撐穩固，動作標準。`;
+          }
+
+          // 2. 後膝著地、前膝向前
+          const backKneeNearGround = (groundY - backLeg.knee.y) <= crouchBodyHeight * 0.28 || backLeg.knee.y >= arm.wrist.y - crouchBodyHeight * 0.14;
+          const backLowerThanFront = backLeg.knee.y > frontLeg.knee.y + crouchBodyHeight * 0.05;
+          if (!backKneeNearGround || !backLowerThanFront) {
+            m2.pass = false;
+            m2.advice = '「各就位」時後腳膝蓋應輕觸地面（明顯低於前膝），前膝則保持彎曲向前。';
+            issues.push('後腳膝蓋未著地（或已提前抬起離地）');
+          } else {
+            m2.advice = '後膝確實著地、前膝位置正確，雙腳前後配置良好。';
+          }
+
+          // 3. 軀幹平直、臀部低於肩
+          if (rawTorsoMetric > 8) {
+            m3.pass = false;
+            m3.advice = '臀部抬得太高！在「各就位」階段臀部應低於或平於肩膀，待聽到「預備」才抬臀。';
+            issues.push('「各就位」時臀部過早抬高於肩膀');
+          } else if (rawTorsoMetric < -38) {
+            m3.pass = false;
+            m3.advice = '上身過於直立或臀部沉得太低，背部應平直自然前傾。';
+            issues.push('軀幹過於直立，未能自然前傾');
+          } else {
+            m3.advice = '軀幹平直且臀部低於肩部，重心穩定。';
+          }
+        } else {
+          // MODE: 'set' (預備)
+          // 1. 臀部抬起高於肩部
+          if (rawTorsoMetric <= 3) {
+            m1.pass = false;
+            m1.advice = '臀部高度不足！請將臀部平穩抬起至明顯高於肩膀（軀幹前傾約 10°–30°）。';
+            issues.push('「預備」時臀部未抬高於肩膀');
+          } else if (rawTorsoMetric > 42) {
+            m1.pass = false;
+            m1.advice = `臀部抬得過高（傾角 +${hipHeightDeg}°），重心過分前壓會影響蹬地發力。`;
+            issues.push('臀部抬得過高，背部過度下壓');
+          } else {
+            m1.advice = `臀部高度理想（高於肩部約 ${hipHeightDeg}°），形成良好蓄力前傾角。`;
+          }
+
+          // 2. 前後腳膝角標準（前 85°–120°，後 110°–150°）且後膝離地
+          const backKneeLifted = (groundY - backLeg.knee.y) > crouchBodyHeight * 0.22;
+          const frontKneeOk = rawFrontKneeAngle >= 82 && rawFrontKneeAngle <= 122;
+          const backKneeOk = rawBackKneeAngle >= 108 && rawBackKneeAngle <= 152;
+
+          if (!backKneeLifted) {
+            m2.pass = false;
+            m2.advice = '後腳膝蓋仍貼近地面！進入「預備」時雙膝須離地抬起。';
+            issues.push('後腳膝蓋未離地進入預備姿勢');
+          } else if (!frontKneeOk || !backKneeOk) {
+            m2.pass = false;
+            let kneeMsgs = [];
+            if (!frontKneeOk) {
+              kneeMsgs.push(rawFrontKneeAngle < 82
+                ? `前膝過屈（${frontKneeAngle}°，建議 90°–115°）`
+                : `前膝伸展過直（${frontKneeAngle}°，建議 90°–115°）`);
+            }
+            if (!backKneeOk) {
+              kneeMsgs.push(rawBackKneeAngle < 108
+                ? `後膝過屈（${backKneeAngle}°，建議 115°–145°）`
+                : `後膝過直（${backKneeAngle}°，建議 115°–145°）`);
+            }
+            m2.advice = `${kneeMsgs.join('；')}。請微調起跑器間距或臀部高度。`;
+            issues.push(...kneeMsgs);
+          } else {
+            m2.advice = `前膝 ${frontKneeAngle}°、後膝 ${backKneeAngle}°，完全符合黃金起跑角度！`;
+          }
+
+          // 3. 雙臂伸直、重心前移
+          const elbowOk = rawElbowAngle >= 152;
+          const forwardOk = armForwardDeg >= -6 && armForwardDeg <= 28;
+          if (!elbowOk) {
+            m3.pass = false;
+            m3.advice = `雙臂微彎（肘角 ${elbowAngle}°），請伸直手臂支撐身體前移的重心。`;
+            issues.push(`雙臂未完全伸直（肘角 ${elbowAngle}°）`);
+          } else if (!forwardOk) {
+            m3.pass = false;
+            m3.advice = armForwardDeg < -6
+              ? '重心偏後，肩部應向前移至雙手正上方或略微超前。'
+              : '重心過於前衝超過雙手太多，小心搶跑失去平衡。';
+            issues.push('重心前後位置未對齊雙手支撐點');
+          } else {
+            m3.advice = `雙臂伸直（${elbowAngle}°）且重心適度前移，預備發力充分。`;
+          }
+        }
+
+        // 4. 頭頸自然延伸（不抬頭）— Crouch modes
+        const maxNeckLift = (ear.visibility > 0.35) ? 32 : 22;
+        const minNeckLift = (ear.visibility > 0.35) ? -38 : -48;
+        if (neckLiftDeg > maxNeckLift) {
+          m4.pass = false;
+          m4.advice = '切勿過早抬頭望向前方！請保持頭頸與背部成一直線，視線向下望向起跑線前地面。';
+          issues.push('頭部抬起過高（頸部過度後仰）');
+        } else if (neckLiftDeg < minNeckLift) {
+          m4.pass = false;
+          m4.advice = '頭部過度下垂低頭看腳尖，請微調視線望向起跑線前約半米處。';
+          issues.push('頭部過度低垂');
+        } else {
+          m4.advice = '頭頸與脊柱自然延伸成一直線，視線集中地面。';
+        }
+      }
+
+      const metrics = [m1, m2, m3, m4];
+      const passedCount = metrics.filter(m => m.pass).length;
+      const score = passedCount * 25;
+
+      return {
+        score,
+        hasPerson: true,
+        notCrouching: false,
+        facingDir,
+        frontLeg,
+        backLeg,
+        arm,
+        hipCenter,
+        angles: { frontKnee: frontKneeAngle, backKnee: backKneeAngle, elbow: elbowAngle, hipHeightDeg },
+        metrics,
+        issues
+      };
+    }
+
+    // =========================================================================
+    // Canvas Skeleton & Biomechanical Overlay Drawing
+    // =========================================================================
+    function drawPoseOverlay(landmarks, analysis) {
+      const mapPt = mapLandmarkToCanvas;
+
+      // Draw Skeleton Connections
+      const connections = [
+        [11, 12], [11, 23], [12, 24], [23, 24], // Torso
+        [11, 13], [13, 15], [12, 14], [14, 16], // Arms
+        [23, 25], [25, 27], [24, 26], [26, 28], // Legs
+        [27, 31], [28, 32],                     // Feet
+        [0, 11], [0, 12]                        // Head-Shoulder
+      ];
+
+      canvasCtx.lineWidth = Math.max(3, canvasElement.width * 0.0045);
+      canvasCtx.strokeStyle = analysis.notCrouching ? '#f59e0b' : (currentMode === 'standing' ? '#a78bfa' : '#38bdf8');
+
+      connections.forEach(([i, j]) => {
+        const p1 = landmarks[i];
+        const p2 = landmarks[j];
+        if (p1 && p2 && (p1.visibility ?? 1) > 0.2 && (p2.visibility ?? 1) > 0.2) {
+          const pt1 = mapPt(p1);
+          const pt2 = mapPt(p2);
+          canvasCtx.beginPath();
+          canvasCtx.moveTo(pt1.x, pt1.y);
+          canvasCtx.lineTo(pt2.x, pt2.y);
+          canvasCtx.stroke();
+        }
+      });
+
+      // Draw Joint Circles
+      const radius = Math.max(5, canvasElement.width * 0.007);
+      [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28].forEach(idx => {
+        const p = landmarks[idx];
+        if (p && (p.visibility ?? 1) > 0.2) {
+          const pt = mapPt(p);
+          canvasCtx.beginPath();
+          canvasCtx.arc(pt.x, pt.y, radius, 0, 2 * Math.PI);
+          canvasCtx.fillStyle = analysis.notCrouching ? '#fbbf24' : '#10b981';
+          canvasCtx.fill();
+          canvasCtx.lineWidth = 2;
+          canvasCtx.strokeStyle = '#ffffff';
+          canvasCtx.stroke();
+        }
+      });
+
+      // Reference line: Horizontal Shoulder Line in Set mode OR Vertical Hip Line in Standing Start mode
+      if (!analysis.notCrouching && currentMode === 'set') {
+        const lS = mapPt(landmarks[11]);
+        const rS = mapPt(landmarks[12]);
+        const shY = (lS.y + rS.y) / 2;
+        const shX = (lS.x + rS.x) / 2;
+        canvasCtx.save();
+        canvasCtx.setLineDash([8, 6]);
+        canvasCtx.lineWidth = 2;
+        canvasCtx.strokeStyle = analysis.metrics[0].pass ? 'rgba(16, 185, 129, 0.75)' : 'rgba(251, 191, 36, 0.85)';
+        canvasCtx.beginPath();
+        canvasCtx.moveTo(shX - 180, shY);
+        canvasCtx.lineTo(shX + 180, shY);
+        canvasCtx.stroke();
+        canvasCtx.restore();
+      } else if (!analysis.notCrouching && currentMode === 'standing' && analysis.hipCenter) {
+        const hipZ = {
+          x: (analysis.hipCenter.x - canvasElement.width / 2) * currentZoom + canvasElement.width / 2,
+          y: (analysis.hipCenter.y - canvasElement.height / 2) * currentZoom + canvasElement.height / 2
+        };
+        canvasCtx.save();
+        canvasCtx.setLineDash([8, 6]);
+        canvasCtx.lineWidth = 2;
+        canvasCtx.strokeStyle = analysis.metrics[1].pass ? 'rgba(16, 185, 129, 0.75)' : 'rgba(251, 191, 36, 0.85)';
+        canvasCtx.beginPath();
+        canvasCtx.moveTo(hipZ.x, hipZ.y);
+        canvasCtx.lineTo(hipZ.x, hipZ.y - 220);
+        canvasCtx.stroke();
+        canvasCtx.restore();
+      }
+
+      // Draw Angle Labels directly near Front Knee, Back Knee, and Elbow
+      if (!analysis.notCrouching && analysis.frontLeg && analysis.backLeg) {
+        const toCanvasZoomed = (pxPt) => ({
+          x: (pxPt.x - canvasElement.width / 2) * currentZoom + canvasElement.width / 2,
+          y: (pxPt.y - canvasElement.height / 2) * currentZoom + canvasElement.height / 2
+        });
+
+        drawAngleTag(toCanvasZoomed(analysis.frontLeg.knee), `前膝 ${analysis.angles.frontKnee}°`, '#38bdf8');
+        drawAngleTag(toCanvasZoomed(analysis.backLeg.knee), `後膝 ${analysis.angles.backKnee}°`, '#a78bfa');
+        drawAngleTag(toCanvasZoomed(analysis.arm.elbow), `肘 ${analysis.angles.elbow}°`, '#34d399');
+      }
+    }
+
+    function drawAngleTag(pt, text, borderColor) {
+      const fontSize = Math.max(12, Math.round(canvasElement.width * 0.018));
+      canvasCtx.save();
+      canvasCtx.font = `bold ${fontSize}px "Noto Sans TC", sans-serif`;
+      const metrics = canvasCtx.measureText(text);
+      const padX = 8;
+      const boxW = metrics.width + padX * 2;
+      const boxH = fontSize + 10;
+      const bx = Math.min(Math.max(8, pt.x + 12), canvasElement.width - boxW - 8);
+      const by = Math.min(Math.max(8, pt.y - boxH / 2), canvasElement.height - boxH - 8);
+
+      canvasCtx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      canvasCtx.strokeStyle = borderColor;
+      canvasCtx.lineWidth = 1.5;
+      canvasCtx.beginPath();
+      canvasCtx.roundRect(bx, by, boxW, boxH, 6);
+      canvasCtx.fill();
+      canvasCtx.stroke();
+
+      canvasCtx.fillStyle = '#f8fafc';
+      canvasCtx.textBaseline = 'middle';
+      canvasCtx.fillText(text, bx + padX, by + boxH / 2 + 1);
+      canvasCtx.restore();
+    }
+
+    // =========================================================================
+    // UI Update Functions
+    // =========================================================================
+    function resetAngleTelemetry() {
+      document.getElementById('angleFrontKnee').innerText = '--°';
+      document.getElementById('angleBackKnee').innerText = '--°';
+      document.getElementById('angleElbow').innerText = '--°';
+      document.getElementById('angleTorso').innerText = '--°';
+    }
+
+    function updateUIWithAnalysis(analysis) {
+      // Facing Badge
+      facingBadge.classList.remove('hidden');
+      const dirKey = analysis.facingDir >= 0 ? 'arrow-right' : 'arrow-left';
+      facingText.innerText = analysis.facingDir >= 0 ? '朝向右方' : '朝向左方';
+      if (lastIconState.facing !== dirKey) {
+        lastIconState.facing = dirKey;
+        facingIconWrap.innerHTML = `<i data-lucide="${dirKey}" class="w-3.5 h-3.5"></i>`;
+        lucide.createIcons();
+      }
+
+      // Live Telemetry
+      document.getElementById('angleFrontKnee').innerText = `${analysis.angles.frontKnee}°`;
+      document.getElementById('angleBackKnee').innerText = `${analysis.angles.backKnee}°`;
+      document.getElementById('angleElbow').innerText = `${analysis.angles.elbow}°`;
+      const sign = (currentMode !== 'standing' && analysis.angles.hipHeightDeg > 0) ? '+' : '';
+      document.getElementById('angleTorso').innerText = `${sign}${analysis.angles.hipHeightDeg}°`;
+
+      if (analysis.notCrouching) {
+        statusDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse';
+        statusText.innerText = analysis.mismatchText || '等待進入起跑姿勢...';
+        liveScoreEl.innerText = '--';
+        liveScoreEl.className = 'text-3xl font-extrabold text-amber-400';
+
+        let iconsChanged = false;
+        analysis.metrics.forEach((m, i) => {
+          const n = i + 1;
+          document.getElementById(`m${n}Status`).innerText = '待準備';
+          document.getElementById(`m${n}Status`).className = 'font-semibold text-amber-400';
+          const wrap = document.getElementById(`m${n}IconWrap`);
+          wrap.className = 'inline-flex items-center mr-1.5 text-amber-400';
+          if (lastIconState.metrics[i] !== 'clock') {
+            lastIconState.metrics[i] = 'clock';
+            wrap.innerHTML = '<i data-lucide="clock" class="w-4 h-4"></i>';
+            iconsChanged = true;
+          }
+          document.getElementById(`m${n}Advice`).innerText = m.advice;
+        });
+        if (iconsChanged) lucide.createIcons();
+        return;
+      }
+
+      statusDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse';
+      statusText.innerText = '成功捕捉起跑姿勢';
+      liveScoreEl.innerText = analysis.score;
+
+      if (analysis.score >= 75) {
+        liveScoreEl.className = 'text-3xl font-extrabold text-emerald-400';
+      } else if (analysis.score >= 50) {
+        liveScoreEl.className = 'text-3xl font-extrabold text-yellow-400';
+      } else {
+        liveScoreEl.className = 'text-3xl font-extrabold text-red-400';
+      }
+
+      let iconsChanged = false;
+      analysis.metrics.forEach((m, i) => {
+        const n = i + 1;
+        const statusEl = document.getElementById(`m${n}Status`);
+        const wrap = document.getElementById(`m${n}IconWrap`);
+        const adviceEl = document.getElementById(`m${n}Advice`);
+        const iconName = m.pass ? 'check-circle-2' : 'alert-circle';
+
+        if (m.pass) {
+          statusEl.innerText = '符合';
+          statusEl.className = 'font-semibold text-emerald-400';
+          wrap.className = 'inline-flex items-center mr-1.5 text-emerald-400';
+        } else {
+          statusEl.innerText = '待改進';
+          statusEl.className = 'font-semibold text-amber-400';
+          wrap.className = 'inline-flex items-center mr-1.5 text-amber-400';
+        }
+        if (lastIconState.metrics[i] !== iconName) {
+          lastIconState.metrics[i] = iconName;
+          wrap.innerHTML = `<i data-lucide="${iconName}" class="w-4 h-4"></i>`;
+          iconsChanged = true;
+        }
+        adviceEl.innerText = m.advice;
+      });
+      if (iconsChanged) lucide.createIcons();
+    }
+
+    // =========================================================================
+    // Capture Assessment Snapshot Modal
+    // =========================================================================
+    function captureAssessment() {
+      const modal = document.getElementById('reportModal');
+      const reportScore = document.getElementById('reportScore');
+      const reportScoreRing = document.getElementById('reportScoreRing');
+      const reportBadge = document.getElementById('reportBadge');
+      const reportTime = document.getElementById('reportTime');
+      const reportDetails = document.getElementById('reportDetails');
+      const reportAnglesBox = document.getElementById('reportAnglesBox');
+      const reportSnapshotImg = document.getElementById('reportSnapshotImg');
+      const downloadBtn = document.getElementById('downloadSnapshotBtn');
+
+      reportBadge.innerText = currentMode === 'marks'
+        ? '蹲踞式起跑：各就位評分'
+        : currentMode === 'set'
+          ? '蹲踞式起跑：預備評分'
+          : '站立式起跑：預備姿勢評分';
+      reportTime.innerText = `檢測時間：${new Date().toLocaleTimeString()}`;
+
+      const hasValidScore = latestAnalysis.hasPerson && !latestAnalysis.notCrouching;
+      reportScore.innerText = hasValidScore ? latestAnalysis.score : '--';
+
+      if (hasValidScore && latestAnalysis.score >= 75) {
+        reportScore.className = 'text-4xl font-extrabold text-emerald-400';
+        reportScoreRing.className = 'relative flex items-center justify-center w-28 h-28 rounded-full border-4 border-emerald-500 bg-slate-900 shadow-inner';
+      } else if (hasValidScore && latestAnalysis.score >= 50) {
+        reportScore.className = 'text-4xl font-extrabold text-amber-400';
+        reportScoreRing.className = 'relative flex items-center justify-center w-28 h-28 rounded-full border-4 border-amber-500 bg-slate-900 shadow-inner';
+      } else {
+        reportScore.className = 'text-4xl font-extrabold text-blue-400';
+        reportScoreRing.className = 'relative flex items-center justify-center w-28 h-28 rounded-full border-4 border-blue-500 bg-slate-900 shadow-inner';
+      }
+
+      // Angles summary in modal
+      if (latestAnalysis.hasPerson) {
+        const a = latestAnalysis.angles;
+        const sign = (currentMode !== 'standing' && a.hipHeightDeg > 0) ? '+' : '';
+        const torsoLabel = currentMode === 'standing' ? '軀幹前傾：' : '臀肩傾角：';
+        reportAnglesBox.innerHTML = `
+          <div class="flex justify-between"><span class="text-slate-400">前膝角度：</span><span class="font-mono font-bold text-sky-300">${a.frontKnee}°</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">後膝角度：</span><span class="font-mono font-bold text-violet-300">${a.backKnee}°</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">手肘角度：</span><span class="font-mono font-bold text-emerald-300">${a.elbow}°</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">${torsoLabel}</span><span class="font-mono font-bold text-amber-300">${sign}${a.hipHeightDeg}°</span></div>
+        `;
+      } else {
+        reportAnglesBox.innerHTML = '<div class="text-slate-400 text-center py-2">未偵測到關節數據</div>';
+      }
+
+      // Snapshot PNG (in-memory only)
+      if (canvasElement) {
+        const dataUrl = canvasElement.toDataURL('image/png');
+        reportSnapshotImg.src = dataUrl;
+        downloadBtn.href = dataUrl;
+        downloadBtn.download = `start-posture-${currentMode}-${Date.now()}.png`;
+      }
+
+      let html = '';
+      if (!latestAnalysis.hasPerson) {
+        html = `
+          <div class="p-4 bg-amber-950/60 border border-amber-800/80 rounded-xl">
+            <div class="font-bold text-sm text-amber-300 mb-1 flex items-center">
+              <i data-lucide="alert-triangle" class="w-4 h-4 mr-1.5 text-amber-400"></i> 未偵測到跑手
+            </div>
+            <p class="text-xs text-amber-200 mt-1">請確保側面全身（包括頭部、雙手及雙腳）均在鏡頭畫面內。</p>
+          </div>
+        `;
+      } else if (latestAnalysis.notCrouching) {
+        html = `
+          <div class="p-4 bg-amber-950/60 border border-amber-800/80 rounded-xl">
+            <div class="font-bold text-sm text-amber-300 mb-1 flex items-center">
+              <i data-lucide="alert-triangle" class="w-4 h-4 mr-1.5 text-amber-400"></i> 姿勢提醒
+            </div>
+            <p class="text-xs text-amber-200 mt-1">${latestAnalysis.issues[0]}</p>
+          </div>
+        `;
+      } else {
+        if (latestAnalysis.score === 100) {
+          html += `
+            <div class="p-3.5 bg-emerald-950/50 border border-emerald-800/60 rounded-xl flex items-start space-x-3">
+              <i data-lucide="check-circle-2" class="w-5 h-5 text-emerald-400 mt-0.5 flex-shrink-0"></i>
+              <div>
+                <div class="font-bold text-sm text-emerald-200">表現優異！完全符合「${MODE_CONFIG[currentMode].badge}」標準！</div>
+                <p class="text-xs text-emerald-300/80 mt-0.5">各項關節角度與重心分配俱佳，具備理想起跑爆發力基礎。</p>
+              </div>
+            </div>
+          `;
+        } else {
+          html += `
+            <div class="p-3 bg-slate-900/80 border border-slate-700 rounded-xl">
+              <div class="font-bold text-sm text-amber-300 mb-2 flex items-center">
+                <i data-lucide="alert-circle" class="w-4 h-4 mr-1.5"></i> 重點改善項目：
+              </div>
+              <ul class="list-disc list-inside text-xs text-amber-200/90 space-y-1">
+                ${latestAnalysis.issues.map(issue => `<li>${issue}</li>`).join('')}
+              </ul>
+            </div>
+          `;
+        }
+
+        html += `
+          <div class="p-3.5 bg-slate-900/60 border border-slate-700 rounded-xl space-y-2">
+            <div class="font-bold text-xs text-slate-300 uppercase tracking-wider">分項動作講評：</div>
+            ${latestAnalysis.metrics.map((m, i) => `
+              <p class="text-xs ${m.pass ? 'text-slate-300' : 'text-amber-200'}">
+                <span class="font-bold">${i + 1}. ${m.title}：</span>${m.advice}
+              </p>
+            `).join('')}
+          </div>
+        `;
+      }
+
+      reportDetails.innerHTML = html;
+      lucide.createIcons();
+      modal.classList.remove('hidden');
+    }
+
+    function closeReport() {
+      document.getElementById('reportModal').classList.add('hidden');
+    }
+
+    // =========================================================================
+    // Reference Biomechanical SVG Diagram Modal
+    // =========================================================================
+    function openRefModal(phase) {
+      renderRefDiagram(phase || currentMode);
+      document.getElementById('refImageModal').classList.remove('hidden');
+    }
+
+    function closeRefModal() {
+      document.getElementById('refImageModal').classList.add('hidden');
+    }
+
+    function renderRefDiagram(phase) {
+      const tabMarks = document.getElementById('refTabMarks');
+      const tabSet = document.getElementById('refTabSet');
+      const tabStanding = document.getElementById('refTabStanding');
+      const container = document.getElementById('refDiagramContainer');
+      const listEl = document.getElementById('refKeyPointsList');
+
+      tabMarks.className = 'px-3.5 py-1.5 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white';
+      tabSet.className = 'px-3.5 py-1.5 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white';
+      tabStanding.className = 'px-3.5 py-1.5 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white';
+
+      if (phase === 'marks') {
+        tabMarks.className = 'px-3.5 py-1.5 rounded-lg text-xs font-semibold transition bg-blue-600 text-white';
+
+        container.innerHTML = `
+          <svg viewBox="0 0 640 300" class="w-full max-w-xl h-auto">
+            <!-- Track & Starting Line -->
+            <rect x="0" y="245" width="640" height="55" fill="#7c2d12" opacity="0.55"/>
+            <line x1="20" y1="245" x2="620" y2="245" stroke="#f8fafc" stroke-width="3"/>
+            <rect x="465" y="238" width="10" height="14" fill="#f8fafc"/>
+            <text x="470" y="272" fill="#e2e8f0" font-size="13" text-anchor="middle" font-weight="bold">起跑線</text>
+
+            <!-- Starting Blocks -->
+            <polygon points="210,245 255,245 255,212" fill="#475569" stroke="#94a3b8" stroke-width="1.5"/>
+            <polygon points="315,245 360,245 360,218" fill="#475569" stroke="#94a3b8" stroke-width="1.5"/>
+
+            <!-- Back Leg (Kneeling) -->
+            <line x1="245" y1="168" x2="295" y2="238" stroke="#a78bfa" stroke-width="9" stroke-linecap="round"/>
+            <line x1="295" y1="238" x2="225" y2="225" stroke="#a78bfa" stroke-width="8" stroke-linecap="round"/>
+            <!-- Front Leg -->
+            <line x1="245" y1="168" x2="365" y2="188" stroke="#38bdf8" stroke-width="10" stroke-linecap="round"/>
+            <line x1="365" y1="188" x2="335" y2="235" stroke="#38bdf8" stroke-width="9" stroke-linecap="round"/>
+            <!-- Torso (hip lower than shoulder) -->
+            <line x1="245" y1="168" x2="435" y2="132" stroke="#34d399" stroke-width="12" stroke-linecap="round"/>
+            <!-- Arm (vertical straight) -->
+            <line x1="435" y1="132" x2="442" y2="242" stroke="#fbbf24" stroke-width="9" stroke-linecap="round"/>
+            <!-- Head (aligned with spine, looking down-forward) -->
+            <circle cx="476" cy="140" r="22" fill="#34d399" stroke="#ecfdf5" stroke-width="2"/>
+            <!-- Gaze line -->
+            <line x1="490" y1="150" x2="545" y2="242" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="5,4"/>
+
+            <!-- Joints -->
+            <circle cx="245" cy="168" r="7" fill="#fff"/>
+            <circle cx="435" cy="132" r="7" fill="#fff"/>
+            <circle cx="295" cy="238" r="7" fill="#c4b5fd"/>
+            <circle cx="365" cy="188" r="7" fill="#7dd3fc"/>
+            <circle cx="442" cy="242" r="6" fill="#fde68a"/>
+
+            <!-- Annotations -->
+            <text x="195" y="145" fill="#6ee7b7" font-size="13" font-weight="bold">臀部低於肩部</text>
+            <text x="295" y="272" fill="#c4b5fd" font-size="13" font-weight="bold" text-anchor="middle">後膝輕觸地面</text>
+            <text x="415" y="92" fill="#fde68a" font-size="13" font-weight="bold">雙臂伸直垂直撐地</text>
+            <text x="530" y="135" fill="#93c5fd" font-size="13" font-weight="bold">頭頸自然延伸</text>
+            <text x="550" y="218" fill="#cbd5e1" font-size="11">視線望向線前</text>
+          </svg>
+        `;
+
+        listEl.innerHTML = `
+          <div class="bg-slate-800/80 border border-slate-700 p-2.5 rounded-lg"><strong class="text-amber-300">1. 雙臂支撐：</strong>雙手虎口朝前撐於起跑線後，兩臂伸直與肩同寬或略寬。</div>
+          <div class="bg-slate-800/80 border border-slate-700 p-2.5 rounded-lg"><strong class="text-violet-300">2. 後膝著地：</strong>後腳膝蓋輕觸地面，前腳腳掌踏實前起跑器。</div>
+          <div class="bg-slate-800/80 border border-slate-700 p-2.5 rounded-lg"><strong class="text-emerald-300">3. 軀幹位置：</strong>背部平直放鬆，臀部高度保持低於或平於肩膀。</div>
+          <div class="bg-slate-800/80 border border-slate-700 p-2.5 rounded-lg"><strong class="text-sky-300">4. 頭頸視線：</strong>頭與脊柱成一直線，視線望向起跑線前下方 0.5–1 米。</div>
+        `;
+      } else if (phase === 'set') {
+        tabSet.className = 'px-3.5 py-1.5 rounded-lg text-xs font-semibold transition bg-emerald-600 text-white';
+
+        container.innerHTML = `
+          <svg viewBox="0 0 640 300" class="w-full max-w-xl h-auto">
+            <!-- Track & Starting Line -->
+            <rect x="0" y="245" width="640" height="55" fill="#7c2d12" opacity="0.55"/>
+            <line x1="20" y1="245" x2="620" y2="245" stroke="#f8fafc" stroke-width="3"/>
+            <rect x="475" y="238" width="10" height="14" fill="#f8fafc"/>
+            <text x="480" y="272" fill="#e2e8f0" font-size="13" text-anchor="middle" font-weight="bold">起跑線</text>
+
+            <!-- Starting Blocks -->
+            <polygon points="195,245 240,245 240,212" fill="#475569" stroke="#94a3b8" stroke-width="1.5"/>
+            <polygon points="300,245 345,245 345,218" fill="#475569" stroke="#94a3b8" stroke-width="1.5"/>
+
+            <!-- Shoulder Horizontal Reference Line -->
+            <line x1="180" y1="142" x2="510" y2="142" stroke="#10b981" stroke-width="1.5" stroke-dasharray="6,4"/>
+
+            <!-- Back Leg (~125 deg) -->
+            <line x1="265" y1="100" x2="275" y2="178" stroke="#a78bfa" stroke-width="9" stroke-linecap="round"/>
+            <line x1="275" y1="178" x2="215" y2="225" stroke="#a78bfa" stroke-width="8" stroke-linecap="round"/>
+            <!-- Front Leg (~95 deg) -->
+            <line x1="265" y1="100" x2="365" y2="155" stroke="#38bdf8" stroke-width="10" stroke-linecap="round"/>
+            <line x1="365" y1="155" x2="320" y2="232" stroke="#38bdf8" stroke-width="9" stroke-linecap="round"/>
+            <!-- Torso (hip clearly higher than shoulder) -->
+            <line x1="265" y1="100" x2="452" y2="142" stroke="#34d399" stroke-width="12" stroke-linecap="round"/>
+            <!-- Arm (straight, slight forward shift) -->
+            <line x1="452" y1="142" x2="442" y2="242" stroke="#fbbf24" stroke-width="9" stroke-linecap="round"/>
+            <!-- Head (inline with downward torso slope) -->
+            <circle cx="492" cy="156" r="22" fill="#34d399" stroke="#ecfdf5" stroke-width="2"/>
+            <line x1="502" y1="168" x2="545" y2="242" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="5,4"/>
+
+            <!-- Joints -->
+            <circle cx="265" cy="100" r="7" fill="#fff"/>
+            <circle cx="452" cy="142" r="7" fill="#fff"/>
+            <circle cx="275" cy="178" r="7" fill="#c4b5fd"/>
+            <circle cx="365" cy="155" r="7" fill="#7dd3fc"/>
+            <circle cx="442" cy="242" r="6" fill="#fde68a"/>
+
+            <!-- Annotations -->
+            <text x="200" y="75" fill="#6ee7b7" font-size="13" font-weight="bold">臀部抬高於肩部</text>
+            <text x="155" y="182" fill="#c4b5fd" font-size="13" font-weight="bold">後膝 115°–145°</text>
+            <text x="382" y="176" fill="#7dd3fc" font-size="13" font-weight="bold">前膝 90°–115°</text>
+            <text x="418" y="96" fill="#fde68a" font-size="13" font-weight="bold">雙臂伸直、重心前移</text>
+            <text x="530" y="148" fill="#93c5fd" font-size="13" font-weight="bold">頭與軀幹成一直線</text>
+          </svg>
+        `;
+
+        listEl.innerHTML = `
+          <div class="bg-slate-800/80 border border-slate-700 p-2.5 rounded-lg"><strong class="text-emerald-300">1. 臀部抬起：</strong>臀部平穩抬起並略高於肩部，呈現向前下方傾斜的蓄力姿勢。</div>
+          <div class="bg-slate-800/80 border border-slate-700 p-2.5 rounded-lg"><strong class="text-sky-300">2. 雙膝角度：</strong>雙膝離地，前腳膝角約 90°–115°，後腳膝角約 115°–145°。</div>
+          <div class="bg-slate-800/80 border border-slate-700 p-2.5 rounded-lg"><strong class="text-amber-300">3. 重心前移：</strong>雙臂維持伸直，肩膀移至雙手正上方或略微超前起跑線。</div>
+          <div class="bg-slate-800/80 border border-slate-700 p-2.5 rounded-lg"><strong class="text-blue-300">4. 穩定專注：</strong>頭頸保持中立不抬頭，聽候發令槍響蹬離起跑器。</div>
+        `;
+      } else {
+        tabStanding.className = 'px-3.5 py-1.5 rounded-lg text-xs font-semibold transition bg-violet-600 text-white';
+
+        container.innerHTML = `
+          <svg viewBox="0 0 640 300" class="w-full max-w-xl h-auto">
+            <!-- Track & Starting Line -->
+            <rect x="0" y="255" width="640" height="45" fill="#7c2d12" opacity="0.55"/>
+            <line x1="20" y1="255" x2="620" y2="255" stroke="#f8fafc" stroke-width="3"/>
+            <rect x="405" y="248" width="10" height="14" fill="#f8fafc"/>
+            <text x="410" y="282" fill="#e2e8f0" font-size="13" text-anchor="middle" font-weight="bold">起跑線</text>
+
+            <!-- Vertical Reference Line from Hip -->
+            <line x1="275" y1="150" x2="275" y2="40" stroke="#10b981" stroke-width="1.5" stroke-dasharray="6,4"/>
+
+            <!-- Back Leg (staggered behind, slightly bent) -->
+            <line x1="275" y1="150" x2="230" y2="202" stroke="#a78bfa" stroke-width="9" stroke-linecap="round"/>
+            <line x1="230" y1="202" x2="195" y2="252" stroke="#a78bfa" stroke-width="8" stroke-linecap="round"/>
+            <!-- Front Leg (behind starting line, slightly bent) -->
+            <line x1="275" y1="150" x2="345" y2="198" stroke="#38bdf8" stroke-width="10" stroke-linecap="round"/>
+            <line x1="345" y1="198" x2="355" y2="252" stroke="#38bdf8" stroke-width="9" stroke-linecap="round"/>
+
+            <!-- Back Arm (bent ~90 deg behind) -->
+            <line x1="335" y1="78" x2="285" y2="112" stroke="#f59e0b" stroke-width="8" stroke-linecap="round"/>
+            <line x1="285" y1="112" x2="245" y2="122" stroke="#f59e0b" stroke-width="7" stroke-linecap="round"/>
+
+            <!-- Torso (leaning forward ~28 deg) -->
+            <line x1="275" y1="150" x2="335" y2="78" stroke="#34d399" stroke-width="12" stroke-linecap="round"/>
+
+            <!-- Front Arm (bent ~90 deg forward) -->
+            <line x1="335" y1="78" x2="365" y2="120" stroke="#fbbf24" stroke-width="8" stroke-linecap="round"/>
+            <line x1="365" y1="120" x2="412" y2="110" stroke="#fbbf24" stroke-width="7" stroke-linecap="round"/>
+
+            <!-- Head & Gaze -->
+            <circle cx="358" cy="50" r="20" fill="#34d399" stroke="#ecfdf5" stroke-width="2"/>
+            <line x1="378" y1="54" x2="545" y2="145" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="5,4"/>
+
+            <!-- Joints -->
+            <circle cx="275" cy="150" r="7" fill="#fff"/>
+            <circle cx="335" cy="78" r="7" fill="#fff"/>
+            <circle cx="345" cy="198" r="6" fill="#7dd3fc"/>
+            <circle cx="230" cy="202" r="6" fill="#c4b5fd"/>
+            <circle cx="365" cy="120" r="5" fill="#fde68a"/>
+            <circle cx="285" cy="112" r="5" fill="#fcd34d"/>
+
+            <!-- Annotations -->
+            <text x="155" y="65" fill="#6ee7b7" font-size="13" font-weight="bold">軀幹前傾 15°–45°</text>
+            <text x="415" y="102" fill="#fde68a" font-size="13" font-weight="bold">雙臂屈肘約 90° 一前一後</text>
+            <text x="380" y="198" fill="#7dd3fc" font-size="13" font-weight="bold">前膝微屈 125°–160°</text>
+            <text x="105" y="218" fill="#c4b5fd" font-size="13" font-weight="bold">雙腳前後開立</text>
+            <text x="415" y="55" fill="#93c5fd" font-size="13" font-weight="bold">頭頸自然向前望向跑道</text>
+          </svg>
+        `;
+
+        listEl.innerHTML = `
+          <div class="bg-slate-800/80 border border-slate-700 p-2.5 rounded-lg"><strong class="text-sky-300">1. 前後開立：</strong>前腳置於起跑線後，後腳退後約一腳半，雙膝微屈富彈性。</div>
+          <div class="bg-slate-800/80 border border-slate-700 p-2.5 rounded-lg"><strong class="text-emerald-300">2. 上身前傾：</strong>上身保持平直前傾約 15°–45°，重心主要落於前腳掌。</div>
+          <div class="bg-slate-800/80 border border-slate-700 p-2.5 rounded-lg"><strong class="text-amber-300">3. 雙臂屈肘：</strong>異側臂在前、同側臂在後，手肘屈曲約 90° 預備擺臂加速。</div>
+          <div class="bg-slate-800/80 border border-slate-700 p-2.5 rounded-lg"><strong class="text-blue-300">4. 頭頸視線：</strong>頭與軀幹自然延伸，雙眼望向前方跑道約 3–5 米。</div>
+        `;
+      }
+    }
+
+    // Initialize on window load
+    window.onload = () => {
+      initPose();
+    };
+  </script>
+</body>
+</html>
